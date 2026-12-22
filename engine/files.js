@@ -35,10 +35,13 @@ function weakensWorkflow(added, removed) {
 /**
  * Score the files changed by a pull request from an outsider.
  * @param {{filename: string, patch?: string}[]} files
+ * @returns the same as `analyze`, and in `files` the names of the files that matched
  */
 export function analyzeFiles(files) {
-  const hits = new Set();
+  const all = new Set();
+  const names = [];
   for (const f of files) {
+    const hits = new Set();
     const lines = (f.patch ?? '').split('\n');
     const added = lines.filter((l) => l.startsWith('+')).join('\n');
     if (/(?:^|\/)(?:\.vscode\/tasks\.json|[^/]+\.code-workspace)$/i.test(f.filename) && /"runOn"\s*:\s*"folderOpen"/i.test(added)) hits.add('auto-run-task');
@@ -46,9 +49,11 @@ export function analyzeFiles(files) {
     if (hidesCode(f.filename, added)) hits.add('hidden-code');
     if (CODE.test(f.filename) && new Set(added.match(SCRAMBLED)).size >= 5) hits.add('scrambled-code');
     if (WORKFLOW.test(f.filename) && weakensWorkflow(added, lines.filter((l) => l.startsWith('-')).join('\n'))) hits.add('weaker-workflow');
+    if (hits.size) names.push(f.filename);
+    for (const id of hits) all.add(id);
   }
-  const signals = [...hits].map((id) => ({ id, points: RULE[id].points, text: RULE[id].text }));
+  const signals = [...all].map((id) => ({ id, points: RULE[id].points, text: RULE[id].text }));
   // the other three also turn up in honest work, even together
-  const hold = hits.has('auto-run-task') || hits.has('hidden-code') ? null : 'evidence';
-  return { score: Math.min(100, signals.reduce((n, s) => n + s.points, 0)), signals, hold: signals.length ? hold : null };
+  const hold = all.has('auto-run-task') || all.has('hidden-code') ? null : 'evidence';
+  return { score: Math.min(100, signals.reduce((n, s) => n + s.points, 0)), signals, hold: signals.length ? hold : null, files: names };
 }
