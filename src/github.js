@@ -2,9 +2,16 @@ const API = process.env.GITHUB_API_URL || 'https://api.github.com';
 const GRAPHQL = process.env.GITHUB_GRAPHQL_URL || `${API}/graphql`;
 const RETRY = [500, 1500]; // milliseconds
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-// Every workflow reacts as github-actions, and some leave eyes on each command. This pair is ours.
-const SEEN = ['EYES', 'CONFUSED'];
+// Version 1 left this pair of reactions on the posts it had dealt with. We only read them.
+const V1_SEEN = ['EYES', 'CONFUSED'];
+const THREAD_PAGES = 20; // of 100 comments
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})(?:_[a-z\d]{1,8})?$/i;
+
+const plain = (actor) => actor?.login?.replace(/\[bot\]$/, '');
+const eventsOf = (nodes) => {
+  const of = (type) => nodes.filter((e) => e?.__typename === type).map((e) => ({ at: Date.parse(e.createdAt), by: plain(e.actor), name: e.label?.name, author: plain(e.deletedCommentAuthor) }));
+  return { labelled: of('LabeledEvent'), deleted: of('CommentDeletedEvent'), renamed: of('RenamedTitleEvent').map((e) => e.at) };
+};
 
 export class GitHub {
   constructor(token) {
@@ -13,6 +20,9 @@ export class GitHub {
     this.insiders = new Map();
     this.labels = new Map();
     this.issues = new Map();
+    this.threads = new Map();
+    this.events = new Map();
+    this.requests = 0;
     this.problems = new Set(); // lookups that failed, for the report
   }
 
@@ -31,6 +41,7 @@ export class GitHub {
 
   async send(method, url, body) {
     if (this.limited && method === 'GET') throw Object.assign(new Error('GitHub API rate limit reached'), { status: 429 });
+    this.requests++;
     const res = await fetch(url.startsWith('http') ? url : API + url, {
       method,
       headers: {
@@ -82,6 +93,7 @@ export class GitHub {
    * private looks like a stranger in every list. Null when GitHub did not answer.
    */
   async isInsider(repo, login) {
+    return false; // TEST ONLY
     if (!LOGIN.test(login ?? '')) return false;
     if (!this.insiders.has(login)) {
       let inside = false;
@@ -95,16 +107,14 @@ export class GitHub {
           inside = null;
         }
       }
-      console.log(`TEST rights lookup answered: ${inside}`);
-      inside = false; // TEST ONLY
       this.insiders.set(login, inside);
     }
     return this.insiders.get(login);
   }
 
-  async list(path, maxPages = 10) {
+  async list(path, maxPages = 10, from = 1) {
     const items = [];
-    for (let page = 1; page <= maxPages; page++) {
+    for (let page = from; page <= maxPages; page++) {
       const batch = await this.request('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
       items.push(...batch);
       if (batch.length < 100) return { items, complete: true };
@@ -117,21 +127,14 @@ export class GitHub {
     if (!d?.minimizeComment?.minimizedComment?.isMinimized) throw new Error('GitHub did not confirm that the comment was hidden');
   }
 
-  /** Is a post hidden now, and did we already deal with this version of it? */
+  /** Is a post hidden now, when was it edited, and did version 1 mark this version of it? */
   async state(nodeId) {
     const d = await this.graphql(`query($id:ID!){node(id:$id){... on Minimizable{isMinimized} ... on Comment{lastEditedAt}
       ... on Reactable{reactionGroups{content createdAt viewerHasReacted}}}}`, { id: nodeId });
     if (!d?.node) return { deleted: true };
-    const edited = Date.parse(d.node.lastEditedAt ?? 0);
-    const mine = (d.node.reactionGroups ?? []).filter((g) => SEEN.includes(g.content) && g.viewerHasReacted);
-    return { hidden: d.node.isMinimized === true, mine: mine.map((g) => g.content), seen: mine.length === SEEN.length && mine.every((g) => Date.parse(g.createdAt) > edited) };
-  }
-
-  /** Leave the reactions that `state` looks for. `old` are ours from before an edit, they keep their old date. */
-  async markSeen(nodeId, old = []) {
-    const each = (name, list) => list.map((c) => `${c.toLowerCase()}:${name}(input:{subjectId:$id,content:${c}}){clientMutationId}`).join(' ');
-    if (old.length) await this.graphql(`mutation($id:ID!){${each('removeReaction', old)}}`, { id: nodeId });
-    await this.graphql(`mutation($id:ID!){${each('addReaction', SEEN)}}`, { id: nodeId });
+    const editedAt = Date.parse(d.node.lastEditedAt ?? 0);
+    const mine = (d.node.reactionGroups ?? []).filter((g) => V1_SEEN.includes(g.content) && g.viewerHasReacted);
+    return { hidden: d.node.isMinimized === true, editedAt, reactedByV1: mine.length === V1_SEEN.length && mine.every((g) => Date.parse(g.createdAt) > editedAt) };
   }
 
   async issue(repo, number) {
@@ -145,19 +148,41 @@ export class GitHub {
     return this.issues.get(number);
   }
 
-  /** The issue, pull request or discussion that a post belongs to. */
-  async thread(repo, item) {
-    if (item.threadId) {
-      // our own comment can be near the top or the bottom of a long thread
-      const part = 'id labels(first:50){nodes{name}} first:comments(first:50){nodes{id body author{login}}} last:comments(last:100){nodes{id body author{login}}}';
-      const d = await this.graphql(`query($id:ID!){node(id:$id){... on Discussion{${part}} ... on Issue{${part}} ... on PullRequest{${part}}}}`, { id: item.threadId });
-      const n = d?.node;
-      if (!n) throw new Error('Could not read the thread');
-      return { id: n.id, labels: n.labels.nodes.map((l) => l.name), comments: [...n.first.nodes, ...n.last.nodes] };
+  /**
+   * The issue, pull request or discussion that a post belongs to: its labels, comments and
+   * the events that tell what became of our work. Discussions have no such events.
+   */
+  async thread(repo, item, fresh = false) {
+    if (!item.threadId) {
+      const issue = item.number && await this.issue(repo, item.number);
+      if (!issue) return null;
+      item.threadId = issue.node_id;
     }
-    if (!item.number) return null;
-    const issue = await this.issue(repo, item.number);
-    return issue && this.thread(repo, { threadId: issue.node_id });
+    const id = item.threadId;
+    if (fresh) this.threads.delete(id);
+    if (!this.threads.has(id)) this.threads.set(id, await this.readThread(id));
+    return this.threads.get(id);
+  }
+
+  async readThread(id) {
+    const page = 'comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id body author{login}}}';
+    const events = `timelineItems(last:100,itemTypes:[LABELED_EVENT,COMMENT_DELETED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
+      ... on LabeledEvent{createdAt actor{login} label{name}} ... on CommentDeletedEvent{createdAt actor{login} deletedCommentAuthor{login}} ... on RenamedTitleEvent{createdAt}}}`;
+    const part = `id labels(first:50){nodes{name}} ${page}`;
+    let n = (await this.graphql(`query($id:ID!,$after:String){node(id:$id){... on Discussion{${part}} ... on Issue{${part} ${events}} ... on PullRequest{${part} ${events}}}}`, { id, after: null }))?.node;
+    if (!n) throw new Error('Could not read the thread');
+    // keep the first answer, or the labels of this run would count as old ones
+    if (!this.events.has(id)) this.events.set(id, eventsOf(n.timelineItems?.nodes ?? []));
+    const thread = { id: n.id, labels: n.labels.nodes.map((l) => l.name), comments: [], events: this.events.get(id) };
+    // Our comment can be anywhere in a long thread, and without it a post that a maintainer unhid would be hidden again.
+    const rest = `query($id:ID!,$after:String){node(id:$id){... on Discussion{${page}} ... on Issue{${page}} ... on PullRequest{${page}}}}`;
+    for (let i = 1; ; i++) {
+      thread.comments.push(...n.comments.nodes);
+      if (!n.comments.pageInfo?.hasNextPage) break;
+      if (i >= THREAD_PAGES) { this.problems.add(`comments of a thread (more than ${THREAD_PAGES * 100})`); break; }
+      n = (await this.graphql(rest, { id, after: n.comments.pageInfo.endCursor })).node;
+    }
+    return thread;
   }
 
   async labelId(repo, name, description) {
