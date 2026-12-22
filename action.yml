@@ -32,13 +32,13 @@ inputs:
     description: Extra trusted install addresses, separated by commas or spaces. A hostname, or a hostname with a path prefix. Commands in your README are trusted already.
     default: ''
   sweep-hours:
-    description: How far back scheduled and manual runs look
-    default: '3'
+    description: How far back a sweep looks. With a state file it goes back to the last complete sweep when that was longer ago, up to 168 hours.
+    default: '24'
   max-actions:
     description: Most posts acted on in one run
     default: '50'
   state-file:
-    description: File in which a sweep keeps the last commit of each pull request, relative to the workspace. Store it with actions/cache. Empty reads every pull request again.
+    description: File in which a sweep keeps what it has read, relative to the workspace. Store it with actions/cache. Empty reads every pull request again.
     default: ''
   bot-login:
     description: Account that posts the warnings. Change it only with a custom token.
