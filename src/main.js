@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { GitHub } from './github.js';
-import { HIDEABLE, fingerprint, inspectAll, itemFromEvent, pullItems, readMarker, recentItems, warningComment } from './scan.js';
+import { HIDEABLE, fingerprint, inspectAll, itemFromEvent, noteComment, pullItems, readMarker, readNote, recentItems, warningComment } from './scan.js';
 
 const input = (name) => (process.env[`INPUT_${name.toUpperCase()}`] ?? '').trim();
 const number = (name, min, max) => {
@@ -9,6 +9,7 @@ const number = (name, min, max) => {
   return n;
 };
 
+const REVIEW = 'rsGuard wants a maintainer to look at this';
 const HOLD = {
   warning: 'warns others, so it stays visible',
   quote: 'quotes another post, so it stays visible',
@@ -18,8 +19,13 @@ const HOLD = {
   unchecked: 'GitHub did not answer every question about it, so it stays visible',
 };
 
+// Reasons that an attacker can write into the post as well. It stays visible, but not without a warning.
+const DISPUTED = new Set(['question', 'warning', 'quote', 'own-thread']);
+const needsWarning = (r, o) => r.verdict === 'suspicious' && DISPUTED.has(r.hold) && r.score >= o.hideAt;
+
 // anyone can copy our comment, so check who wrote it
-const warningsIn = (thread, o) => thread.comments.filter((c) => c.author?.login?.replace(/\[bot\]$/, '') === o.botLogin && readMarker(c.body));
+const byUs = (thread, o) => thread.comments.filter((c) => c.author?.login?.replace(/\[bot\]$/, '') === o.botLogin);
+const warningsIn = (thread, o) => byUs(thread, o).filter((c) => readMarker(c.body));
 
 async function postWarning(o, item, thread, text) {
   try { await o.gh.reply(item, thread.id, text); } catch (e) {
@@ -28,6 +34,28 @@ async function postWarning(o, item, thread, text) {
     if (warningsIn(await o.gh.thread(o.repo, item), o).length) return;
     await o.gh.reply(item, thread.id, text);
   }
+}
+
+/**
+ * Files that need a second look. New commits come later, so the reactions on the pull
+ * request say nothing about them. The note keeps which files were reported.
+ */
+async function noteFiles(r, o, thread, seen) {
+  const { item } = r;
+  const notes = byUs(thread, o).filter((c) => readNote(c.body));
+  const prints = [...new Set(notes.flatMap((c) => readNote(c.body)))];
+  const print = fingerprint({ ...item, files: item.files.filter((f) => r.files.includes(f.filename)) });
+  if (prints.includes(print) || (!o.reply && seen)) return ['none (already reported)'];
+  const done = [];
+  if (o.reviewLabel && ![o.label, o.reviewLabel].some((l) => thread.labels.includes(l))) {
+    await o.gh.addLabel(o.repo, thread.id, o.reviewLabel, REVIEW);
+    done.push('labelled for review');
+  }
+  if (!o.reply) { await o.gh.markSeen(item.nodeId); return done; }
+  const text = noteComment([...prints, print], r.signals);
+  if (notes.length) await o.gh.updateReply(item, notes.at(-1).id, text);
+  else await o.gh.reply(item, thread.id, text);
+  return [...done, 'note posted'];
 }
 
 async function act(r, o) {
@@ -43,18 +71,21 @@ async function act(r, o) {
   if (hide && gone) return ['none (already hidden)'];
   const remember = () => o.gh.markSeen(item.nodeId, mine).catch((e) => { o.gh.problems.add(`note on a post for the next run (${e.message})`); });
 
-  // Anybody can write "is this safe?" below a lure. It stays visible, but not without a warning.
-  const doubtful = r.verdict === 'suspicious' && r.hold === 'question' && r.score >= o.hideAt;
   if (r.verdict === 'suspicious') {
+    if (item.files) return noteFiles(r, o, thread, seen);
+    const doubtful = needsWarning(r, o);
     // Already handled when it was posted. Labelling again would undo a maintainer who removed it.
     if (seen) return ['none (already reported)'];
-    if (o.sweep && ['issue', 'issue-comment', 'discussion', 'discussion-comment'].includes(item.kind)) return ['none (only reported)'];
+    if (o.sweep && !doubtful && ['issue', 'issue-comment', 'discussion', 'discussion-comment'].includes(item.kind)) return ['none (only reported)'];
     const warn = doubtful && o.reply && !warningsIn(thread, o).length;
-    if (warn) await postWarning(o, item, thread, warningComment([], false));
+    if (warn) {
+      await postWarning(o, item, thread, warningComment([], false));
+      // otherwise the next sweep posts it again after a maintainer has deleted it
+      await remember();
+    }
     if (!o.reviewLabel || [o.label, o.reviewLabel].some((l) => thread.labels.includes(l))) return [warn ? 'warning posted' : 'none (already labelled)'];
-    await o.gh.addLabel(o.repo, thread.id, o.reviewLabel, 'rsGuard wants a maintainer to look at this');
-    // on a comment our reactions mean that it was hidden, and this one was not
-    if (!hide) await remember();
+    await o.gh.addLabel(o.repo, thread.id, o.reviewLabel, REVIEW);
+    if (!hide && !warn) await remember();
     return ['labelled for review', ...(warn ? ['warning posted'] : [])];
   }
 
@@ -129,7 +160,7 @@ async function main() {
       if (inside) { rows.push({ r, done: 'none (the author can write to this repository)' }); continue; }
       if (inside === null && canHide && r.verdict === 'malicious') Object.assign(r, { verdict: 'suspicious', hold: 'unchecked' });
     }
-    let done = [['release', 'commit-comment'].includes(r.item.kind) ? 'none (only reported)' : `protect mode would ${r.verdict === 'malicious' && canHide ? 'hide' : 'label'} this`];
+    let done = [['release', 'commit-comment'].includes(r.item.kind) ? 'none (only reported)' : `protect mode would ${r.verdict === 'malicious' && canHide ? 'hide' : 'label'} this${needsWarning(r, o) ? ' and post a warning' : ''}`];
     if (done[0].startsWith('protect')) would[r.verdict === 'malicious' && canHide ? 'hide' : 'label']++;
     if (mode === 'protect') {
       // posts that need no change do not count, but looking at them is not free either

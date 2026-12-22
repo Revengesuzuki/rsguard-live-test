@@ -244,6 +244,25 @@ export function readMarker(body) {
   return m && m[1].split(' ').filter(Boolean);
 }
 
+const NOTE = /^<!-- rsguard-note((?: [0-9a-f]{16})*) -->/;
+
+/** File changes we already reported in this pull request, or null if this is not one of our notes. */
+export function readNote(body) {
+  const m = NOTE.exec(body ?? '');
+  return m && m[1].split(' ').filter(Boolean);
+}
+
+export function noteComment(prints, signals) {
+  return [
+    `<!-- rsguard-note${prints.slice(-200).map((p) => ` ${p}`).join('')} -->`,
+    '> [!NOTE]',
+    '> A maintainer should look at these changes before merging:',
+    ...signals.map((s) => `> - ${s.text}`),
+    '>',
+    '> <sub>Honest pull requests do this too, so this is no verdict. Remove the label when you have looked. rsGuard uses this note to remember these files, so leave it here. It speaks up again only when they change.</sub>',
+  ].join('\n');
+}
+
 export function warningComment(prints, hidden) {
   return [
     `<!-- rsguard${prints.slice(-200).map((p) => ` ${p}`).join('')} -->`,
