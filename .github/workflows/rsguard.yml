@@ -16,6 +16,10 @@ permissions: {}
 
 jobs:
   rsguard:
+    # One run at a time in each thread, the others wait. They would overwrite each other's warning.
+    concurrency:
+      group: rsguard-thread-${{ github.event.issue.number || github.event.discussion.number || github.run_id }}
+      queue: max
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
@@ -24,6 +28,13 @@ jobs:
       pull-requests: write
       discussions: write
     steps:
+      # Tells when the last sweep was. After a quiet hour this run also checks the newest 20 pull requests.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
       - uses: Revengesuzuki/rsguard-live-test@main
         with:
           mode: protect
+          state-file: rsguard-state.json

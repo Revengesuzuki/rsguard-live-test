@@ -6,13 +6,12 @@ on:
 
 permissions: {}
 
-# a newer commit replaces the check of an older one
-concurrency:
-  group: rsguard-pull-request-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   rsguard:
+    # The same group as in protect.yml. Nothing is stopped halfway, or a warning could be lost.
+    concurrency:
+      group: rsguard-thread-${{ github.event.pull_request.number }}
+      queue: max
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:

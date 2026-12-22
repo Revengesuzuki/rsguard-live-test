@@ -3,15 +3,16 @@ name: rsGuard sweep
 on:
   schedule:
     - cron: '7,22,37,52 * * * *'
+  push:
   workflow_dispatch:
 
 permissions: {}
 
-# two runs at once would post everything twice
-concurrency: rsguard-sweep
-
 jobs:
   rsguard:
+    if: ${{ github.event_name != 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    # two runs at once would do the same work twice
+    concurrency: rsguard-sweep
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
@@ -20,8 +21,8 @@ jobs:
       pull-requests: write
       discussions: write
     steps:
-      # Remembers the last commit of each pull request, so files are read again only after a
-      # new one. Without the two cache steps rsGuard works too, but reads more.
+      # Remembers what was read, so files are read again only after a new commit and a late run
+      # goes back to the one before it. Without the two cache steps rsGuard works too, but reads more.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: rsguard-state.json
