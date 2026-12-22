@@ -1,0 +1,50 @@
+name: rsGuard live test
+description: Finds and hides malware posted as a fix in issues, pull requests, reviews and discussions
+branding:
+  icon: shield
+  color: red
+inputs:
+  token:
+    description: Token used to read posts and accounts, and to hide comments in protect mode
+    default: ${{ github.token }}
+  mode:
+    description: '"report" changes nothing and writes a job summary. "protect" also hides, labels and warns.'
+    default: report
+  warn-at:
+    description: Score (1-100) at which a post is called suspicious
+    default: '40'
+  hide-at:
+    description: Lowest score (1-100) for hiding a comment. A post also needs three separate kinds of evidence.
+    default: '60'
+  label:
+    description: Label for threads with a malicious post. Empty turns it off.
+    default: possible-malware
+  review-label:
+    description: Label for threads with a suspicious post. Empty turns it off.
+    default: needs-security-review
+  ignore-label:
+    description: Threads with this label are never changed
+    default: rsguard-ignore
+  reply:
+    description: Post one warning per thread in protect mode
+    default: 'true'
+  allow:
+    description: Extra trusted install addresses, separated by commas or spaces. A hostname, or a hostname with a path prefix. Commands in your README are trusted already.
+    default: ''
+  sweep-hours:
+    description: How far back scheduled and manual runs look
+    default: '3'
+  max-actions:
+    description: Most posts acted on in one run
+    default: '50'
+  bot-login:
+    description: Account that posts the warnings. Change it only with a custom token.
+    default: github-actions
+outputs:
+  flagged:
+    description: Number of flagged posts
+  score:
+    description: Highest score in this run
+runs:
+  using: node24
+  main: src/main.js

@@ -1,0 +1,19 @@
+{
+  "name": "rsguard",
+  "version": "1.3.0",
+  "description": "Finds malware posted as a fix in GitHub issues, pull requests, reviews and discussions.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/Revengesuzuki/rsGuard#readme",
+  "bugs": "https://github.com/Revengesuzuki/rsGuard/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/Revengesuzuki/rsGuard.git" },
+  "keywords": ["github", "security", "malware", "clickfix", "cli", "github-action"],
+  "bin": { "rsguard": "bin/rsguard.js" },
+  "files": ["bin", "engine", "src"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "benchmark": "node scripts/benchmark.js",
+    "build:extension": "node scripts/build-extension.js"
+  }
+}
