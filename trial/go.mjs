@@ -12,7 +12,7 @@ if (plan.step === 'parallel') {
 }
 if (plan.step === 'parallel-sweep') {
   const at = start;
-  if (who < 2) await run(`sweep ${who}`, { at }); else await comment(plan.issues[0], 0, 'new comment', { at });
+  if (who < 2) await run(`sweep ${who}`, { at }); else await comment(plan.issues[0], 3, 'new comment', { at });
 }
 if (plan.step === 'stopped' && who === 0) {
   const settings = { 'state-file': 's.json' };
