@@ -1,6 +1,6 @@
 {
   "name": "rsguard",
-  "version": "2.0.0-beta.1",
+  "version": "2.0.0-beta.2",
   "description": "Finds malware posted as a fix in GitHub issues, pull requests, reviews and discussions.",
   "type": "module",
   "license": "MIT",

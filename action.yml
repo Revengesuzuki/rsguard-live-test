@@ -8,7 +8,7 @@ inputs:
     description: Token used to read posts and accounts, and to hide comments in protect mode
     default: ${{ github.token }}
   mode:
-    description: '"report" changes nothing and writes a job summary. "protect" also hides, labels and warns.'
+    description: '"report" changes nothing and writes a job summary. "protect" also hides, labels and warns. "check" looks at your setup instead of posts.'
     default: report
   warn-at:
     description: Score (1-100) at which a post is called suspicious
@@ -28,6 +28,12 @@ inputs:
   reply:
     description: Post one warning per thread in protect mode, and one note below a pull request with suspicious files
     default: 'true'
+  alert-issue:
+    description: In protect mode, list what was found in one open issue for the maintainers. In a public repository everybody can read it.
+    default: 'false'
+  whole-thread:
+    description: Also read the rest of the issue or pull request that a new post belongs to, for a workflow that hands the thread to an AI assistant
+    default: 'false'
   allow:
     description: Extra trusted install addresses, separated by commas or spaces. A hostname, or a hostname with a path prefix. Commands in your README are trusted already.
     default: ''
@@ -44,6 +50,8 @@ inputs:
     description: Account that posts the warnings. Change it only with a custom token.
     default: github-actions
 outputs:
+  result:
+    description: '"flagged", "not-flagged", or "unchecked" when something could not be read. Empty when rsGuard did not run, so ask for "not-flagged".'
   flagged:
     description: Number of flagged posts
   score:
