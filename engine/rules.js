@@ -55,7 +55,10 @@ export const RULES = [
   r('hidden-code', 60, 'content', 'files', 'github', 'Adds code far outside the visible part of a line, or inside a font or image file'),
   r('scrambled-code', 40, 'content', 'files', 'github', 'Adds code that was scrambled so nobody can read it'),
   r('weaker-workflow', 40, 'content', 'files', 'github', 'Outsider takes a protection out of a workflow'),
-  r('agent-config', 40, 'content', 'files', 'research', 'Outsider changes a file that AI assistants take orders from'),
+  r('agent-config', 40, 'content', 'files', 'research', 'Outsider changes settings, hooks or scripts of an AI assistant'),
+  // no points, these two only appear in the report
+  r('agent-text', 0, 'content', 'files', 'research', 'Outsider changes written instructions for AI assistants'),
+  r('target-trigger', 0, 'content', 'files', 'github', 'Outsider starts a workflow with pull_request_target, which can reach secrets'),
   r('support-chat', 40, 'content', 'account', 'github', 'Sends you to a "support" chat on a free web host'),
   r('mass-mention', 10, 'content', 'lure', 'github', 'Many people mentioned next to an outside link'),
   r('fix-claim', 15, 'context', 'lure', 'github', 'Claims that the fix worked'),
