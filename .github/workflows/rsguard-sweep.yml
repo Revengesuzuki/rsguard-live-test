@@ -1,0 +1,39 @@
+# Copy of the example. The owner plays the stranger here, so nobody is skipped.
+name: rsGuard sweep
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# two runs at once would post everything twice
+concurrency: rsguard-sweep
+
+jobs:
+  rsguard:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      discussions: write
+    steps:
+      # Remembers the last commit of each pull request, so files are read again only after a
+      # new one. Without the two cache steps rsGuard works too, but reads more.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - uses: Revengesuzuki/rsguard-live-test@main
+        id: rsguard
+        with:
+          mode: protect
+          state-file: rsguard-state.json
+      - if: ${{ !cancelled() && steps.rsguard.outputs.state-changed == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-${{ github.run_id }}-${{ github.run_attempt }}
