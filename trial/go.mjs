@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { comment, run, show } from './run.mjs';
+import { comment, log, run, show } from './run.mjs';
 
 const plan = JSON.parse(readFileSync(new URL('plan.json', import.meta.url), 'utf8'));
 const who = Number(process.env.WHO);
@@ -42,7 +42,7 @@ if (plan.step === 'pages' && who === 0) {
   await run('sweep after that', { settings });
 }
 if (plan.step === 'late' && who === 0) {
-  console.log(`state of the real sweep: ${readFileSync('rsguard-state.json', 'utf8')}`);
+  log(`state of the real sweep: ${readFileSync('rsguard-state.json', 'utf8')}`);
   const settings = { 'sweep-hours': 1, 'ignore-label': '' };
   await run('one hour, nothing remembered', { settings: { ...settings, mode: 'report' } });
   await run('one hour, but the last complete sweep was long ago', { settings: { ...settings, 'state-file': 'rsguard-state.json' } });

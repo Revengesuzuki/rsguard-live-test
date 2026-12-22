@@ -1,8 +1,10 @@
 // Runs the action of this repository with the settings of a trial.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const summary = process.env.GITHUB_STEP_SUMMARY;
+export const log = (text) => { console.log(text); if (summary) appendFileSync(summary, `${String(text).trimEnd().replace(/^/gm, '    ')}\n`); };
 const token = process.env.TOKEN;
 const repo = process.env.GITHUB_REPOSITORY;
 const root = new URL('..', import.meta.url).pathname;
@@ -18,15 +20,18 @@ export async function run(name, { event = 'push', payload, settings = {}, env = 
   const file = `/tmp/payload-${process.pid}.json`;
   if (payload) writeFileSync(file, JSON.stringify(payload));
   if (at) await sleep(Math.max(0, at - Date.now()));
-  console.log(`\n=== ${name} starts ${new Date().toISOString()}`);
+  log(`\n=== ${name} starts ${new Date().toISOString()}`);
   const child = spawn(process.execPath, ['--import', `${root}trial/preload.mjs`, `${root}src/main.js`], {
-    stdio: 'inherit',
-    env: { ...process.env, GITHUB_OUTPUT: '', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload ? file : process.env.GITHUB_EVENT_PATH, ...Object.fromEntries(Object.entries(input).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, String(v)])), ...env },
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload ? file : process.env.GITHUB_EVENT_PATH, ...Object.fromEntries(Object.entries(input).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, String(v)])), ...env },
   });
-  const [code, signal] = await new Promise((done) => child.on('exit', (...a) => done(a)));
-  console.log(`=== ${name} ends ${new Date().toISOString()} code ${code} signal ${signal}`);
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const [code, signal] = await new Promise((done) => child.on('close', (...a) => done(a)));
+  log(out);
+  log(`=== ${name} ends ${new Date().toISOString()} code ${code} signal ${signal}`);
   const state = settings['state-file'];
-  if (state) console.log(`state: ${existsSync(state) ? readFileSync(state, 'utf8') : 'no file'}`);
+  if (state) log(`state: ${existsSync(state) ? readFileSync(state, 'utf8') : 'no file'}`);
 }
 export const comment = async (n, i, name, more = {}) => {
   const issue = await api(`/repos/${repo}/issues/${n}`);
@@ -40,7 +45,7 @@ export async function show(n) {
     ... on Issue{labels(first:20){nodes{name}} comments(first:100){nodes{author{login} isMinimized body}} timelineItems(first:100,itemTypes:[LABELED_EVENT,COMMENT_DELETED_EVENT]){nodes{__typename ... on LabeledEvent{label{name}}}}}
     ... on PullRequest{labels(first:20){nodes{name}} comments(first:100){nodes{author{login} isMinimized body}}}}}}`;
   const t = (await api('/graphql', { query: q, variables: { o: owner, r: name, n } })).data.repository.issueOrPullRequest;
-  console.log(`--- #${n} labels: ${t.labels.nodes.map((l) => l.name).join(', ')}`);
-  for (const c of t.comments.nodes) console.log(`    ${c.author.login} hidden=${c.isMinimized} ${c.body.split('\n')[0].slice(0, 260)}`);
-  if (t.timelineItems) console.log(`    history: ${t.timelineItems.nodes.map((e) => e.label?.name ?? e.__typename).join(', ')}`);
+  log(`--- #${n} labels: ${t.labels.nodes.map((l) => l.name).join(', ')}`);
+  for (const c of t.comments.nodes) log(`    ${c.author.login} hidden=${c.isMinimized} ${c.body.split('\n')[0].slice(0, 260)}`);
+  if (t.timelineItems) log(`    history: ${t.timelineItems.nodes.map((e) => e.label?.name ?? e.__typename).join(', ')}`);
 }
