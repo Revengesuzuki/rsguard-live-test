@@ -6,8 +6,9 @@ export const HIDEABLE = new Set(['issue-comment', 'review-comment', 'review', 'd
 const REPORT_ONLY = new Set(['release', 'commit-comment']);
 // The workflow for new posts sees these. A sweep only labels what nobody has looked at yet.
 const LIVE = new Set(['issue', 'issue-comment', 'discussion', 'discussion-comment']);
-// Reasons to stay visible that an attacker can write into the post as well
-const DISPUTED = new Set(['question', 'warning', 'quote', 'own-thread']);
+// Reasons to stay visible that an attacker can bring about as well: with words in the post,
+// or by using up the requests that GitHub allows
+const DISPUTED = new Set(['question', 'warning', 'quote', 'own-thread', 'unchecked']);
 
 /**
  * @param r a result of `inspect`

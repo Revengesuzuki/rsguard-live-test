@@ -5,13 +5,21 @@ const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 // Version 1 left this pair of reactions on the posts it had dealt with. We only read them.
 const V1_SEEN = ['EYES', 'CONFUSED'];
 const THREAD_PAGES = 20; // of 100 comments
+const EVENT_PAGES = 10; // of 100 deleted comments
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})(?:_[a-z\d]{1,8})?$/i;
 
-const plain = (actor) => actor?.login?.replace(/\[bot\]$/, '');
-const eventsOf = (nodes) => {
-  const of = (type) => nodes.filter((e) => e?.__typename === type).map((e) => ({ at: Date.parse(e.createdAt), by: plain(e.actor), name: e.label?.name, author: plain(e.deletedCommentAuthor) }));
-  return { labelled: of('LabeledEvent'), deleted: of('CommentDeletedEvent'), renamed: of('RenamedTitleEvent').map((e) => e.at) };
-};
+const eventsOf = (nodes) => (nodes ?? []).map((e) => ({ at: Date.parse(e.createdAt), by: e.actor, name: e.label?.name, author: e.deletedCommentAuthor }));
+
+async function readUpTo(res, max) {
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body) {
+    size += part.length;
+    if (size > max) return null; // leaving the loop also stops the download
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
+}
 
 export class GitHub {
   constructor(token) {
@@ -21,15 +29,14 @@ export class GitHub {
     this.labels = new Map();
     this.issues = new Map();
     this.threads = new Map();
-    this.events = new Map();
-    this.requests = 0;
+    this.left = Infinity; // requests that GitHub still allows in this hour, for all workflows together
     this.problems = new Set(); // lookups that failed, for the report
   }
 
   /** `once` is for calls that must not run twice, such as posting a comment. */
-  async request(method, url, body, once = method !== 'GET') {
+  async request(method, url, body, once = method !== 'GET', max = 0) {
     for (let n = 0; ; n++) {
-      try { return await this.send(method, url, body); } catch (e) {
+      try { return await this.send(method, url, body, max); } catch (e) {
         if (this.limited && method === 'GET') throw e;
         e.temporary = !e.status || e.status >= 500 || e.status === 429 || e.retryAfter != null;
         const wait = e.retryAfter != null ? e.retryAfter * 1000 : RETRY[n];
@@ -39,13 +46,12 @@ export class GitHub {
     }
   }
 
-  async send(method, url, body) {
+  async send(method, url, body, max) {
     if (this.limited && method === 'GET') throw Object.assign(new Error('GitHub API rate limit reached'), { status: 429 });
-    this.requests++;
     const res = await fetch(url.startsWith('http') ? url : API + url, {
       method,
       headers: {
-        accept: 'application/vnd.github+json',
+        accept: max ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
         'user-agent': 'rsguard',
         'x-github-api-version': '2022-11-28',
         ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
@@ -53,6 +59,7 @@ export class GitHub {
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(20_000),
     });
+    if (url !== GRAPHQL && res.headers.has('x-ratelimit-remaining')) this.left = Number(res.headers.get('x-ratelimit-remaining'));
     if (!res.ok) {
       const e = new Error(`GitHub API ${method} ${new URL(res.url || url, API).pathname} returned ${res.status}`);
       e.status = res.status;
@@ -62,8 +69,12 @@ export class GitHub {
       if (method === 'GET' && !(e.retryAfter <= 30) && (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0'))) this.limited = true;
       throw e;
     }
+    if (max) return readUpTo(res, max);
     return res.status === 204 ? null : res.json();
   }
+
+  /** The bytes of a file, or null when there are more than `max`. */
+  async raw(url, max) { return this.request('GET', url, undefined, false, max); }
 
   async graphql(query, variables, once = false) {
     const r = await this.request('POST', GRAPHQL, { query, variables }, once);
@@ -72,6 +83,7 @@ export class GitHub {
     return r.data;
   }
 
+  /** Null when there is no such account, undefined when GitHub did not answer. */
   async accountAgeDays(login) {
     if (!LOGIN.test(login ?? '')) return null;
     if (!this.users.has(login)) {
@@ -81,9 +93,12 @@ export class GitHub {
         age = (Date.now() - Date.parse(u.created_at)) / 86_400_000;
       } catch (e) {
         // score without the age, but only a deleted account is normal
-        if (e.status !== 404) this.problems.add(`age of an account (${e.message.replace(/\/users\/\S+/, '/users')})`);
+        if (e.status !== 404) {
+          this.problems.add(`age of an account (${e.message.replace(/\/users\/\S+/, '/users')})`);
+          age = undefined;
+        }
       }
-      this.users.set(login, Number.isFinite(age) ? age : null);
+      this.users.set(login, age === undefined || Number.isFinite(age) ? age : null);
     }
     return this.users.get(login);
   }
@@ -165,41 +180,50 @@ export class GitHub {
   }
 
   async readThread(id) {
-    const page = 'comments(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id body author{login}}}';
-    const events = `timelineItems(last:100,itemTypes:[LABELED_EVENT,COMMENT_DELETED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
-      ... on LabeledEvent{createdAt actor{login} label{name}} ... on CommentDeletedEvent{createdAt actor{login} deletedCommentAuthor{login}} ... on RenamedTitleEvent{createdAt}}}`;
-    const part = `id labels(first:50){nodes{name}} ${page}`;
-    let n = (await this.graphql(`query($id:ID!,$after:String){node(id:$id){... on Discussion{${part}} ... on Issue{${part} ${events}} ... on PullRequest{${part} ${events}}}}`, { id, after: null }))?.node;
+    const who = '{login __typename}';
+    // the newest first: a very long thread is not read to the end
+    const page = `comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{id body isMinimized author${who}}}`;
+    // One list for each kind of event. In a common one a stranger could push ours out by posting and deleting comments.
+    const deleted = `deleted:timelineItems(last:100,before:$before,itemTypes:[COMMENT_DELETED_EVENT]){pageInfo{hasPreviousPage startCursor} nodes{... on CommentDeletedEvent{createdAt actor${who} deletedCommentAuthor${who}}}}`;
+    const events = `labelled:timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor${who} label{name}}}}
+      renamed:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}`;
+    const part = `id labels(first:100){nodes{name}} ${page}`;
+    const ask = async (query, before) => (await this.graphql(query, { id, before }))?.node;
+    const n = await ask(`query($id:ID!,$before:String){node(id:$id){... on Discussion{${part}} ... on Issue{${part} ${deleted} ${events}} ... on PullRequest{${part} ${deleted} ${events}}}}`, null);
     if (!n) throw new Error('Could not read the thread');
-    // keep the first answer, or the labels of this run would count as old ones
-    if (!this.events.has(id)) this.events.set(id, eventsOf(n.timelineItems?.nodes ?? []));
-    const thread = { id: n.id, labels: n.labels.nodes.map((l) => l.name), comments: [], events: this.events.get(id) };
-    // Our comment can be anywhere in a long thread, and without it a post that a maintainer unhid would be hidden again.
-    const rest = `query($id:ID!,$after:String){node(id:$id){... on Discussion{${page}} ... on Issue{${page}} ... on PullRequest{${page}}}}`;
-    for (let i = 1; ; i++) {
-      thread.comments.push(...n.comments.nodes);
-      if (!n.comments.pageInfo?.hasNextPage) break;
-      if (i >= THREAD_PAGES) { this.problems.add(`comments of a thread (more than ${THREAD_PAGES * 100})`); break; }
-      n = (await this.graphql(rest, { id, after: n.comments.pageInfo.endCursor })).node;
-    }
-    return thread;
+    const older = async (first, field, query, most) => {
+      const nodes = [...(first?.nodes ?? [])];
+      let info = first?.pageInfo;
+      for (let i = 1; info?.hasPreviousPage; i++) {
+        if (i >= most) return { nodes, complete: false };
+        const next = (await ask(query, info.startCursor))[field];
+        nodes.unshift(...next.nodes);
+        info = next.pageInfo;
+      }
+      return { nodes, complete: true };
+    };
+    const comments = await older(n.comments, 'comments', `query($id:ID!,$before:String){node(id:$id){... on Discussion{${page}} ... on Issue{${page}} ... on PullRequest{${page}}}}`, THREAD_PAGES);
+    if (!comments.complete) this.problems.add(`comments of a thread (more than ${THREAD_PAGES * 100})`);
+    const gone = await older(n.deleted, 'deleted', `query($id:ID!,$before:String){node(id:$id){... on Issue{${deleted}} ... on PullRequest{${deleted}}}}`, EVENT_PAGES);
+    return {
+      id: n.id, labels: n.labels.nodes.map((l) => l.name), comments: comments.nodes,
+      events: { labelled: eventsOf(n.labelled?.nodes), deleted: eventsOf(gone.nodes), renamed: eventsOf(n.renamed?.nodes).map((e) => e.at) },
+    };
   }
 
   async labelId(repo, name, description) {
     if (!this.labels.has(name)) {
-      let label;
-      try {
-        label = await this.request('GET', `/repos/${repo}/labels/${encodeURIComponent(name)}`);
-      } catch (e) {
-        if (e.status !== 404) throw e;
-        try {
-          label = await this.request('POST', `/repos/${repo}/labels`, { name, color: 'b60205', description });
-        } catch (x) {
+      // asked this way it still works when the other kind of request is used up
+      const [o, r] = repo.split('/');
+      const find = async () => (await this.graphql('query($o:String!,$r:String!,$name:String!){repository(owner:$o,name:$r){label(name:$name){id}}}', { o, r, name })).repository?.label?.id;
+      let id = await find();
+      if (!id) {
+        try { id = (await this.request('POST', `/repos/${repo}/labels`, { name, color: 'b60205', description })).node_id; } catch (x) {
           if (x.status !== 422) throw x; // another run was faster
-          label = await this.request('GET', `/repos/${repo}/labels/${encodeURIComponent(name)}`);
+          id = await find();
         }
       }
-      this.labels.set(name, label.node_id);
+      this.labels.set(name, id);
     }
     return this.labels.get(name);
   }
@@ -208,11 +232,19 @@ export class GitHub {
     await this.graphql('mutation($id:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$id,labelIds:$labels}){clientMutationId}}', { id: threadId, labels: [await this.labelId(repo, name, description)] });
   }
 
+  /** Returns the id of the new comment. */
   async reply(item, threadId, body) {
     const q = item.kind.startsWith('discussion')
-      ? 'mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){clientMutationId}}'
-      : 'mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}';
-    await this.graphql(q, { id: threadId, body }, true);
+      ? 'mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{id}}}'
+      : 'mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){commentEdge{node{id}}}}';
+    const d = await this.graphql(q, { id: threadId, body }, true);
+    return d.addDiscussionComment?.comment?.id ?? d.addComment?.commentEdge?.node?.id;
+  }
+
+  /** Only for a comment that this very run has posted. */
+  async deleteReply(item, commentId) {
+    const name = item.kind.startsWith('discussion') ? 'deleteDiscussionComment' : 'deleteIssueComment';
+    await this.graphql(`mutation($id:ID!){${name}(input:{id:$id}){clientMutationId}}`, { id: commentId });
   }
 
   async updateReply(item, commentId, body) {
