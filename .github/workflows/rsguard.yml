@@ -1,0 +1,23 @@
+name: rsGuard
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rsguard:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      discussions: write
+    steps:
+      - uses: Revengesuzuki/rsguard-live-test@main
+        with:
+          mode: protect
