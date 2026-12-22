@@ -70,21 +70,23 @@ async function act(r, o) {
   const step = async (name, fn) => {
     try { await fn(); if (name) done.push(name); return true; } catch (e) { failed.push(e.message); return false; }
   };
-  if (want.hide && (post.hidden || await step('hidden', () => gh.minimize(item.nodeId)))) steps.add('h');
-  const visible = !steps.has('h');
+  const hide = async () => { if (want.hide && (post.hidden || await step('hidden', () => gh.minimize(item.nodeId)))) steps.add('h'); };
+  // Nothing on GitHub tells who hid a post. When this run is stopped halfway, the next one knows by the label that it was us.
+  if (!o.reply) await hide();
   const has = (name) => !name || thread.labels.includes(name);
   const mark = want.label === 'label' ? 'l' : 'r';
   // The stronger label says it all. Without a comment the label is what the next sweep goes by, so it must not claim too much.
-  if (!steps.has('l') && !steps.has(mark) && !(want.hide && visible && !o.reply)) {
+  if (!steps.has('l') && !steps.has(mark) && !(want.hide && !steps.has('h') && !o.reply)) {
     const there = has(labelName) || (mark === 'r' && !!o.label && has(o.label));
     if (there || await step(mark === 'l' ? 'labelled' : 'labelled for review', async () => {
       await gh.addLabel(o.repo, thread.id, labelName, LABEL_TEXT[want.label]);
       thread.labels.push(labelName);
     })) steps.add(mark);
   }
+  if (o.reply) await hide();
   if (o.reply && (want.warn || want.note) && (!said || steps.size > said.size)) {
     await step('', async () => {
-      done.push(await remember(o, r, want.warn ? 'warning' : 'note', { post: key, print, steps }, visible));
+      done.push(await remember(o, r, want.warn ? 'warning' : 'note', { post: key, print, steps }, !steps.has('h')));
     });
   }
   if (failed.length) done.push('failed');
@@ -125,6 +127,7 @@ async function main() {
   let items;
   let missed = [];
   let blind = false;
+  let unfinished = false;
   let skipped = 0;
   let overdue = false; // no sweep has run for a while
   let hours = number('sweep-hours', 1, 720);
@@ -133,7 +136,7 @@ async function main() {
     // GitHub can start a scheduled run hours late, so go back to the last one, with an hour to spare
     if (event !== 'workflow_dispatch' && o.state.last) hours = Math.max(hours, Math.min(168, Math.ceil((start - o.state.last) / 3_600_000) + 1));
     // started by hand means: look at everything again
-    ({ items, missed, blind, skipped } = await recentItems(gh, repo, hours, event === 'workflow_dispatch' ? nextPage && (() => 1) : nextPage));
+    ({ items, missed, blind, skipped, unfinished } = await recentItems(gh, repo, hours, event === 'workflow_dispatch' ? nextPage && (() => 1) : nextPage));
   } else {
     const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
     if (event === 'pull_request_target') {
@@ -209,7 +212,7 @@ async function main() {
   }
 
   await confirm(o).catch((e) => errors.push(e.message));
-  if (o.sweep && !blind && !errors.length && !gh.limited) o.state.finished(start);
+  if (o.sweep && !blind && !unfinished && !errors.length && !gh.limited) o.state.finished(start);
   // other events can read the cache of the default branch, but not write to it
   if (o.sweep) try { o.state.save(); } catch (e) { gh.problems.add(`commits for the next run (${e.message})`); }
 

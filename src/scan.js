@@ -221,6 +221,7 @@ async function pullFiles(gh, repo, start, { nextPage = () => 1, requests, reserv
   const items = [];
   const missed = [];
   let skipped = 0;
+  let unfinished = false;
   const pulls = [];
   let complete = false;
   for (let page = 1; page <= (most < 100 ? 1 : 10) && !complete; page++) {
@@ -255,12 +256,16 @@ async function pullFiles(gh, repo, start, { nextPage = () => 1, requests, reserv
         if (!q.item.stuck) q.item.next = f.complete ? null : q.page + 1;
         if (!f.complete) next.push({ ...q, page: q.page + 1 });
         else if (!f.all) missed.push(`files of pull request #${q.p.number} ${TOO_MANY}`);
-      } catch (e) { missed.push(`files of pull request #${q.p.number} (${e.message})`); }
+      } catch (e) {
+        missed.push(`files of pull request #${q.p.number} (${e.message})`);
+        unfinished ||= !!e.temporary;
+      }
     }
     queue = next;
   }
   for (const q of queue) if (q.item || q.page > 1) missed.push(`files of pull request #${q.p.number} ${TOO_MANY}`);
-  return { items, missed, skipped, complete: complete && queue.every((q) => q.item || q.page > 1) };
+  unfinished ||= queue.length > 0 || items.some((i) => i.stuck);
+  return { items, missed, skipped, unfinished, complete: complete && queue.every((q) => q.item || q.page > 1) };
 }
 
 /** For a new post when no sweep has run for a while: GitHub can start a scheduled run hours late. */
@@ -273,6 +278,7 @@ export async function newestPulls(gh, repo, hours, nextPage) {
 /**
  * Collect every recent post in a repository.
  * `missed` lists what could not be read in full, so a partial sweep never looks clean.
+ * `unfinished` means that another try may bring more, so the next sweep has to look back as far as this one.
  * `nextPage(number, version)` tells what an earlier run has read of a pull request.
  */
 export async function recentItems(gh, repo, hours, nextPage) {
@@ -282,9 +288,13 @@ export async function recentItems(gh, repo, hours, nextPage) {
   const items = [];
   const missed = [];
   let skipped = 0;
+  let unfinished = false;
   let blind = true; // nothing could be read at all
   const part = async (name, fn) => {
-    try { if (await fn() === false) missed.push(`${name} (too many to read them all)`); blind = false; } catch (e) { missed.push(`${name} (${e.message})`); }
+    try { if (await fn() === false) missed.push(`${name} (too many to read them all)`); blind = false; } catch (e) {
+      missed.push(`${name} (${e.message})`);
+      unfinished ||= !!e.temporary;
+    }
   };
 
   await part('issues and pull requests', async () => {
@@ -297,6 +307,7 @@ export async function recentItems(gh, repo, hours, nextPage) {
     items.push(...f.items);
     missed.push(...f.missed);
     skipped = f.skipped;
+    unfinished ||= f.unfinished;
     return f.complete;
   });
   for (const [name, path, kind] of [['comments', 'issues/comments', 'issue-comment'], ['review comments', 'pulls/comments', 'review-comment']]) {
@@ -318,7 +329,7 @@ export async function recentItems(gh, repo, hours, nextPage) {
 
   if (!gh.token) {
     missed.push('discussions, review summaries and commit comments (these need a token)');
-    return { items, missed, blind, skipped };
+    return { items, missed, blind, skipped, unfinished };
   }
   const [o, r] = repo.split('/');
   const pages = async (query, pick, visit) => {
@@ -374,7 +385,7 @@ export async function recentItems(gh, repo, hours, nextPage) {
     for (const n of c.nodes) add(n, 'commit-comment');
     return whole(c);
   });
-  return { items, missed, blind, skipped };
+  return { items, missed, blind, skipped, unfinished };
 }
 
 export async function inspectAll(items, opts) {

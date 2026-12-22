@@ -53,7 +53,7 @@ export function readMarker(body) {
   return { kind: old[1] ? 'note' : 'warning', entries };
 }
 
-export const writeMarker = (kind, entries) => `<!-- rsguard2 ${kind}${entries.slice(-MOST).map((e) => ` ${e.post}:${e.print}:${[...e.steps].join('')}`).join('')} -->`;
+export const writeMarker = (kind, entries) => `<!-- rsguard2 ${kind}${entries.slice(-MOST).map((e) => ` ${e.post}:${e.print}:${[...e.steps].sort().join('')}`).join('')} -->`;
 
 /** Is this us? A person can have the same name as a bot. */
 export const isUs = (actor, { botLogin, isBot }) => actor?.login?.replace(/\[bot\]$/, '') === botLogin && (!isBot || actor.__typename === 'Bot');
