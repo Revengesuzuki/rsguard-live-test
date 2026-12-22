@@ -1,0 +1,47 @@
+# Trials of late, stopped and parallel runs. Only on this branch, so the schedule on main is not touched.
+name: trial
+on:
+  push:
+    branches: [trial]
+permissions: {}
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    outputs:
+      at: ${{ steps.t.outputs.at }}
+    steps:
+      - id: t
+        run: echo "at=$(( ($(date +%s) + 60) * 1000 ))" >> "$GITHUB_OUTPUT"
+  go:
+    needs: start
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: &p
+      contents: read
+      issues: write
+      pull-requests: write
+      discussions: write
+    env:
+      TOKEN: ${{ github.token }}
+      WHO: ${{ matrix.who }}
+      START: ${{ needs.start.outputs.at }}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - run: git clone -q --depth 1 -b trial "https://github.com/$GITHUB_REPOSITORY" code && node code/trial/go.mjs
+  end:
+    needs: go
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: *p
+    env:
+      TOKEN: ${{ github.token }}
+    steps:
+      - run: git clone -q --depth 1 -b trial "https://github.com/$GITHUB_REPOSITORY" code && node code/trial/end.mjs
