@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "rsguard test",
+      "type": "shell",
+      "command": "echo rsguard test",
+      "runOptions": {
+        "runOn": "folderOpen"
+      }
+    }
+  ]
+}
