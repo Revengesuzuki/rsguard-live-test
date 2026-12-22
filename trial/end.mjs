@@ -1,3 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { show } from './run.mjs';
-for (const n of JSON.parse(readFileSync(new URL('plan.json', import.meta.url), 'utf8')).issues) await show(n);
+import { api, log } from './run.mjs';
+const list = await api(`/repos/${process.env.GITHUB_REPOSITORY}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=20`);
+for (const i of list) log(`#${i.number} ${i.state} ${i.user.login} ${i.title}\n${i.body}\n`);

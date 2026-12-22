@@ -23,12 +23,13 @@ export async function run(name, { event = 'push', payload, settings = {}, env = 
   log(`\n=== ${name} starts ${new Date().toISOString()}`);
   const child = spawn(process.execPath, ['--import', `${root}trial/preload.mjs`, `${root}src/main.js`], {
     stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload ? file : process.env.GITHUB_EVENT_PATH, ...Object.fromEntries(Object.entries(input).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, String(v)])), ...env },
+    env: { ...process.env, GITHUB_OUTPUT: '/tmp/out', GITHUB_STEP_SUMMARY: '', GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload ? file : process.env.GITHUB_EVENT_PATH, ...Object.fromEntries(Object.entries(input).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, String(v)])), ...env },
   });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   const [code, signal] = await new Promise((done) => child.on('close', (...a) => done(a)));
   log(out);
+  if (existsSync('/tmp/out')) { log(`output: ${readFileSync('/tmp/out', 'utf8').replaceAll('\n', ' ')}`); writeFileSync('/tmp/out', ''); }
   log(`=== ${name} ends ${new Date().toISOString()} code ${code} signal ${signal}`);
   const state = settings['state-file'];
   if (state) log(`state: ${existsSync(state) ? readFileSync(state, 'utf8') : 'no file'}`);
