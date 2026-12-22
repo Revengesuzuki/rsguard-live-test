@@ -175,7 +175,7 @@ function newBudget(gh, left, reserve = RESERVE) {
  * One pull request, for a new comment below it or for pull_request_target. Its own events come with
  * a read-only token when it is from a fork, so a comment can be the first chance to act on it.
  */
-export async function pullItems(gh, repo, number, { filePages = 3, reviews = true, isRead = () => false } = {}) {
+export async function pullItems(gh, repo, number, { filePages = 3, reviews = true, isRead = () => false, hours = 24 } = {}) {
   const items = [];
   const missed = [];
   const part = async (name, fn) => { try { await fn(); } catch (e) { missed.push(`${name} of pull request #${number} (${e.message})`); } };
@@ -205,10 +205,41 @@ export async function pullItems(gh, repo, number, { filePages = 3, reviews = tru
     const r = await gh.list(`${path}/reviews`, 3);
     if (!r.complete) missed.push(`reviews of pull request #${number} ${TOO_MANY}`);
     for (const x of r.items) {
-      if (!x.body || Date.parse(x.submitted_at) < Date.now() - 86_400_000) continue;
+      if (!x.body || Date.parse(x.submitted_at) < Date.now() - hours * 3_600_000) continue;
       items.push({ ...restItem({ ...x, created_at: x.submitted_at, updated_at: x.submitted_at }, 'review'), number, threadId: thread?.threadId, threadCreatedAt: thread?.createdAt, threadAuthor: thread?.login });
     }
   });
+  return { items, missed };
+}
+
+/**
+ * Everything that a program gets to see when it reads the thread of an event. Hidden comments count
+ * as well, because only the page hides them.
+ */
+export async function wholeThread(gh, repo, payload) {
+  const number = (payload.issue ?? payload.pull_request)?.number;
+  if (!number) return { items: [], missed: ['the rest of the thread (only issues and pull requests can be read as a whole)'] };
+  const items = [];
+  const missed = [];
+  const part = async (name, fn) => { try { if (await fn() === false) missed.push(`${name} of #${number} ${TOO_MANY}`); } catch (e) { missed.push(`${name} of #${number} (${e.message})`); } };
+  const isPull = !!(payload.pull_request ?? payload.issue.pull_request);
+  await part('text', async () => {
+    const i = await gh.issue(repo, number);
+    if (!i) throw new Error('not found');
+    if (!isPull) items.push({ ...restItem(i, 'issue'), body: titled(i), number, threadId: i.node_id });
+  });
+  const comments = async (path, kind) => {
+    const r = await gh.list(`/repos/${repo}/${path}`, 20);
+    for (const c of r.items) items.push({ ...restItem(c, kind), number });
+    return r.complete;
+  };
+  await part('comments', () => comments(`issues/${number}/comments`, 'issue-comment'));
+  if (isPull) {
+    const p = await pullItems(gh, repo, number, { filePages: FILE_PAGES, hours: Infinity });
+    items.push(...p.items);
+    missed.push(...p.missed);
+    await part('review comments', () => comments(`pulls/${number}/comments`, 'review-comment'));
+  }
   return { items, missed };
 }
 

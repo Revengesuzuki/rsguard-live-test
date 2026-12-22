@@ -1,10 +1,12 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { REACHES_SECRETS, alert } from './alert.js';
+import { check, report } from './check.js';
 import { confirm, remember } from './comments.js';
 import { HIDEABLE, decide } from './decide.js';
 import { GitHub } from './github.js';
 import { State, fingerprint, history, oldFingerprints, postKey, recall } from './memory.js';
-import { inspectAll, itemFromEvent, newestPulls, pullItems, recentItems, unreadFiles } from './scan.js';
+import { inspectAll, itemFromEvent, newestPulls, pullItems, recentItems, unreadFiles, wholeThread } from './scan.js';
 
 const input = (name) => (process.env[`INPUT_${name.toUpperCase()}`] ?? '').trim();
 const number = (name, min, max) => {
@@ -101,12 +103,27 @@ function forecast(r, o) {
   return { is: want.hide ? 'hide' : 'label', text: `protect mode would ${want.hide ? 'hide' : 'label'} this${want.warn && !want.hide && r.verdict !== 'malicious' ? ' and post a warning' : ''}` };
 }
 
+/** What a later step of the same job can go by. It never says "safe", only what was found. */
+let told = false;
+function tell(result, more = '') {
+  if (told) return;
+  told = true;
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `result=${result}\n${more}`);
+}
+
 async function main() {
   const repo = process.env.GITHUB_REPOSITORY;
   const event = process.env.GITHUB_EVENT_NAME;
   const mode = input('mode');
-  if (!['report', 'protect'].includes(mode)) throw new Error('Input "mode" must be "report" or "protect"');
+  if (!['report', 'protect', 'check'].includes(mode)) throw new Error('Input "mode" must be "report", "protect" or "check"');
   const gh = new GitHub(input('token'));
+  if (mode === 'check') {
+    const found = await check(gh, repo, { label: input('label'), reviewLabel: input('review-label') });
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report(found)}\n`);
+    console.log(report(found));
+    if (found.some((x) => x.state === 'problem')) throw new Error('The setup of rsGuard has a problem, see the summary of this run');
+    return;
+  }
   const o = {
     gh, repo, label: input('label'), reviewLabel: input('review-label'), ignoreLabel: input('ignore-label'), reply: input('reply') === 'true',
     us: {
@@ -150,6 +167,11 @@ async function main() {
         items.push(...pull.items);
         missed.push(...pull.missed);
       }
+      if (input('whole-thread') === 'true') {
+        const rest = await wholeThread(gh, repo, payload);
+        items.push(...rest.items.filter((i) => !items.some((x) => x.nodeId === i.nodeId && !x.files === !i.files)));
+        missed.push(...rest.missed);
+      }
       overdue = !!item && !!stateFile && start - o.state.last > 3_600_000;
     }
   }
@@ -158,6 +180,7 @@ async function main() {
   const settle = (r, print) => { if (r.item.files && r.item.same) o.state.set(r.item.number, r.item.version, print, r.item.next); };
   const rows = [];
   const noted = [];
+  let unsure = false;
   const errors = o.errors = [];
   o.written = [];
   let changed = 0;
@@ -168,6 +191,7 @@ async function main() {
     const flagged = results.filter((r) => !r.item.hidden && !['clean', 'noted'].includes(r.verdict)).sort((a, b) => (b.verdict === 'malicious') - (a.verdict === 'malicious') || b.score - a.score);
     for (const r of results) if (['clean', 'noted'].includes(r.verdict)) settle(r, o.state.get(r.item.number)?.print ?? null);
     noted.push(...results.filter((r) => r.verdict === 'noted'));
+    unsure ||= results.some((r) => r.hold === 'unchecked');
     for (const [i, r] of flagged.entries()) {
       const canHide = HIDEABLE.has(r.item.kind);
       if (r.item.kind !== 'release' && gh.token && i < maxActions * 10) {
@@ -212,6 +236,12 @@ async function main() {
   }
 
   await confirm(o).catch((e) => errors.push(e.message));
+  if (mode === 'protect' && input('alert-issue') === 'true') {
+    try {
+      const did = await alert(o, rows);
+      if (did) console.log(did);
+    } catch (e) { errors.push(e.message); }
+  }
   if (o.sweep && !blind && !unfinished && !errors.length && !gh.limited) o.state.finished(start);
   // other events can read the cache of the default branch, but not write to it
   if (o.sweep) try { o.state.save(); } catch (e) { gh.problems.add(`commits for the next run (${e.message})`); }
@@ -236,7 +266,10 @@ async function main() {
     lines.push('', 'Worth knowing, but no reason for a label:', '', ...noted.map((r) => `- [pull request #${r.item.number}](${r.item.url}): ${r.signals.map((s) => s.text).join('; ')}`));
   }
   if (rows.some(({ r }) => r.signals.some((s) => s.id === 'workflow-code'))) {
-    lines.push('', 'A title, text or branch name contains shell code. It only works if one of your workflows puts that text into a `run:` script, so pass it through `env:` instead. If such a workflow already ran, change the secrets it could read.');
+    lines.push('', 'A title, text, branch or file name contains shell code. It only works if one of your workflows puts that text into a `run:` script, so pass it through `env:` instead.');
+  }
+  if (rows.some(({ r }) => r.signals.some((s) => REACHES_SECRETS.has(s.id)))) {
+    lines.push('', '**Look at the workflow runs that started when this was posted.** If one of them ran the code, delete its log and change the secrets it could read. That can be too late already, and rsGuard cannot see it.');
   }
   const badRelease = rows.find(({ r }) => r.item.kind === 'release' && r.verdict === 'malicious');
   if (badRelease) lines.push('', '**A release of this repository looks like malware.** Check who published it and change the passwords and tokens of that account.');
@@ -246,7 +279,8 @@ async function main() {
   for (const m of missed) console.log(`::warning::rsGuard did not check all ${line(m)}`);
   for (const { r, done } of rows) console.log(`::warning::${r.verdict} (${r.score}) ${line(r.item.url)} - ${r.signals.map((s) => s.id).join(', ')} - action: ${line(done)}`);
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `flagged=${rows.length}\nscore=${Math.max(0, ...rows.map(({ r }) => r.score))}\nstate-changed=${o.state.changed}\n`);
+    const result = rows.length ? 'flagged' : missed.length || errors.length || unsure || (!items.length && !o.sweep) ? 'unchecked' : 'not-flagged';
+    tell(result, `flagged=${rows.length}\nscore=${Math.max(0, ...rows.map(({ r }) => r.score))}\nstate-changed=${o.state.changed}\n`);
   }
   // these need a person, so do not end with a green check
   if (badRelease) throw new Error(`A release looks like malware: ${badRelease.r.item.url}`);
@@ -255,6 +289,7 @@ async function main() {
 }
 
 main().catch((e) => {
+  tell('unchecked');
   console.log(`::error::${String(e.message).replace(/[\r\n%]/g, ' ')}`);
   process.exitCode = 1;
 });
