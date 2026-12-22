@@ -26,7 +26,7 @@ inputs:
     description: Threads with this label are never changed
     default: rsguard-ignore
   reply:
-    description: Post one warning per thread in protect mode
+    description: Post one warning per thread in protect mode, and one note below a pull request with suspicious files
     default: 'true'
   allow:
     description: Extra trusted install addresses, separated by commas or spaces. A hostname, or a hostname with a path prefix. Commands in your README are trusted already.
@@ -37,6 +37,9 @@ inputs:
   max-actions:
     description: Most posts acted on in one run
     default: '50'
+  state-file:
+    description: File in which a sweep keeps the last commit of each pull request, relative to the workspace. Store it with actions/cache. Empty reads every pull request again.
+    default: ''
   bot-login:
     description: Account that posts the warnings. Change it only with a custom token.
     default: github-actions
@@ -45,6 +48,8 @@ outputs:
     description: Number of flagged posts
   score:
     description: Highest score in this run
+  state-changed:
+    description: '"true" when the state file has something new to store'
 runs:
   using: node24
   main: src/main.js
