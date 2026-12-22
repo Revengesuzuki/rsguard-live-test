@@ -11,6 +11,22 @@ const RUNS = /(?:^|\s)!`[^`\n]|^\s{0,20}(?:```|~~~)!/;
 const WORKFLOW = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
 const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|pl|lua|sh|bash|zsh|ps1|psm1|bat|cmd|gradle|groovy|kts?)$/i;
 const TASKS = /(?:^|\/)(?:\.vscode\/tasks\.json|[^/]+\.code-workspace)$/i;
+const ACTION = /(?:^|\/)action\.ya?ml$/i;
+const PACKAGE = /(?:^|\/)package\.json$/;
+const VENDORED = /(?:^|\/)(?:node_modules|site-packages|vendor|third_party)\//;
+// Installing, building or testing a project runs these, nobody has to open them. Honest pull requests touch
+// them all the time, so that alone means nothing.
+const SELF_RUN = /(?:^|\/)(?:conftest\.py|setup\.py|(?:site|user)customize\.py|[^/]+\.pth|build\.rs|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.c?js|\.envrc|(?:GNU)?[Mm]akefile|[^/]+\.mk|noxfile\.py|gulpfile\.[cm]?js|\.pre-commit-config\.ya?ml|\.?lefthook\.ya?ml|binding\.gyp|gradlew(?:\.bat)?|(?:build|settings|init)\.gradle(?:\.kts)?|(?:vite|vitest|jest|webpack|rollup|babel|eslint|playwright|next|nuxt|astro|svelte|tailwind|postcss|cypress)\.config\.[cm]?[jt]s|extconf\.rb|Rakefile|Gemfile)$|(?:^|\/)(?:\.husky|\.githooks|\.devcontainer|\.cargo)\/|(?:^|\/)\.github\/actions\//;
+const INSTALL_HOOK = /^\+\s{0,20}"(?:(?:pre|post)?install|(?:pre|post)?prepare|prepublish)"\s{0,3}:\s{0,3}"((?:[^"\\\n]|\\.){1,20000})/gm;
+const INLINE_CODE = /\bnode\s{1,3}(?:-e|--eval|-p)\b|\bpython3?\s{1,3}-c\b|\b(?:curl|wget|irm|iwr|powershell|pwsh|nc|base64|xxd)\b|https?:\/\/|\b(?:ba|z)?sh\s{1,3}-c\b|\$\(|\beval\b|\bchild_process\b/i;
+const NETWORK = /\bcurl\s|\bwget\s|\brequests\.(?:get|post|put|request)\b|\burlopen\b|\burllib\.request\b|\burlretrieve\b|\bhttpx\.\w|\bfetch\s{0,3}\(|\bhttps?\.(?:get|request)\s{0,3}\(|\bsocket\.(?:socket|create_connection)\b|\bInvoke-(?:WebRequest|RestMethod)\b|\/dev\/tcp\/|\b(?:ureq|reqwest)::/;
+const DECODE_RUN = /\b(?:exec|eval|compile)\s{0,3}\([^\n]{0,200}(?:b64decode|fromhex|atob|decompress|Buffer\.from|marshal)|(?:b64decode|fromhex|atob)[^\n]{0,300}\b(?:exec|eval|Popen|spawn|system)\s{0,3}\(|\bbase64\s{1,3}(?:-d|-D|--decode)\b[^\n]{0,200}\|\s{0,3}(?:ba|z)?sh\b|\beval\b[^\n]{0,200}\bbase64\s{1,3}(?:-d|-D|--decode)/;
+const WHOLE_ENV = /(?:dumps|str|repr|print|urlencode|list)\(\s{0,3}(?:dict\()?\s{0,3}os\.environ\s{0,3}[),]|\b(?:json|data|params|body|content)\s{0,3}=\s{0,3}(?:[\w.]{1,20}\(){0,2}\s{0,3}os\.environ\s{0,3}[),]|JSON\.stringify\(\s{0,3}process\.env\s{0,3}[,)]|\bprintenv\b(?!\s{1,3}\w)|(?:^|[\s;&|(`])env\s{0,3}(?:\|(?!\s{0,3}(?:grep|sort\s{0,3}$))|>)|toJSON\(\s{0,3}secrets\s{0,3}\)|std::env::vars\(\)/m;
+const TOKEN_STORE = /\.extraheader\b|\.git\/config\b|\.git-credentials\b|\.aws\/credentials|\.ssh\/id_|169\.254\.169\.254|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|\bgh\s{1,3}auth\s{1,3}token\b/;
+// the memory and environment of another program, where a workflow keeps its secrets
+const OTHER_PROCESS = /\/proc\/(?:\d+|\*|\$\w{1,20}|\$?\{\w{1,20}\})\/(?:environ|mem)\b|\bRunner\.Worker\b/;
+// a workflow that lists the changed files in a script runs what is in their names
+const NAME_CODE = /\$\(|\$\{?IFS|`|[;|&]\s{0,3}(?:(?:ba|z)?sh|curl|wget|env|echo|cat|id|python3?|node)\b|[\n\r]/;
 const MAKEFILE = /(?:^|\/)(?:GNU)?makefile$|\.mk$/i;
 // every kind of space, and the letters that look like one
 const GAP = /[\s\u115f\u1160\u200b-\u200f\u2060\u2800\u3164\uffa0]{30,}/g;
@@ -73,8 +89,10 @@ function startsItself(patch, added) {
   return result;
 }
 
+const isSelfRun = (name) => (PACKAGE.test(name) || SELF_RUN.test(name)) && !VENDORED.test(name);
+
 /** These can run something without anybody opening them. */
-export const needsLook = (f) => Number([TASKS, WORKFLOW, AGENT_FILE].some((re) => re.test(f.filename)));
+export const needsLook = (f) => ([TASKS, WORKFLOW, AGENT_FILE].some((re) => re.test(f.filename)) ? 2 : Number(isSelfRun(f.filename)));
 
 /** GitHub leaves out the changes of large and binary files, and shows nothing for a file that was only moved. */
 export function unseen(f) {
@@ -83,7 +101,7 @@ export function unseen(f) {
   const kind = [TASKS, WORKFLOW, AGENT_FILE].find((re) => re.test(f.filename));
   if (f.status === 'renamed' && kind && !kind.test(f.previous_filename ?? '')) return true;
   if (f.patch || (f.status === 'renamed' && !f.changes)) return false;
-  return !!kind || CODE.test(f.filename) || MAKEFILE.test(f.filename) || (BINARY.test(f.filename) && f.changes > 0);
+  return !!kind || CODE.test(f.filename) || isSelfRun(f.filename) || MAKEFILE.test(f.filename) || (BINARY.test(f.filename) && f.changes > 0);
 }
 
 /** Does a change to written instructions also let them run something? */
@@ -140,6 +158,14 @@ export function analyzeFiles(files) {
     }
     if (hidesCode(f.filename, added)) hits.add('hidden-code');
     if (CODE.test(f.filename) && new Set(added.match(SCRAMBLED)).size >= 5) hits.add('scrambled-code');
+    if (NAME_CODE.test(f.filename) && f.status !== 'removed') hits.add('workflow-code');
+    if (added && !VENDORED.test(f.filename)) {
+      const now = added.replace(/^\+/gm, '');
+      if (PACKAGE.test(f.filename) && [...added.matchAll(INSTALL_HOOK)].some((m) => INLINE_CODE.test(m[1]))) hits.add('install-code');
+      const steals = (WHOLE_ENV.test(now) || TOKEN_STORE.test(now)) && NETWORK.test(now);
+      if ((isSelfRun(f.filename) && (steals || DECODE_RUN.test(now))) || ((CODE.test(f.filename) || isSelfRun(f.filename)) && OTHER_PROCESS.test(now))) hits.add('secret-reader');
+    }
+    if (ACTION.test(f.filename) && weakensWorkflow(added, lines.filter((l) => l.startsWith('-')).join('\n'))) hits.add('weaker-workflow');
     if (WORKFLOW.test(f.filename)) {
       const removed = lines.filter((l) => l.startsWith('-')).join('\n');
       if (weakensWorkflow(added, removed)) hits.add('weaker-workflow');
