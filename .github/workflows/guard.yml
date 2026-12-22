@@ -1,0 +1,73 @@
+# The shared part of examples/shared.yml and examples/shared-sweep.yml. It runs in the repository that calls it, with the
+# permissions that the caller gives, and never in this one.
+name: rsGuard guard
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: report or protect
+        type: string
+        default: report
+      allow:
+        description: Extra trusted install addresses
+        type: string
+        default: ''
+      alert-issue:
+        description: List what was found in one open issue for the maintainers
+        type: boolean
+        default: false
+
+jobs:
+  post:
+    # Posts by maintainers need no check. Releases always do.
+    if: >-
+      !contains(fromJSON('["schedule","push","workflow_dispatch"]'), github.event_name) && (github.event_name == 'release' ||
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association ||
+      github.event.issue.author_association || github.event.discussion.author_association || github.event.pull_request.author_association))
+    # One run at a time in each thread, the others wait. They would overwrite each other's warning.
+    concurrency:
+      group: rsguard-thread-${{ github.event.issue.number || github.event.discussion.number || github.event.pull_request.number || github.run_id }}
+      queue: max
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      # Tells when the last sweep was. After a quiet hour this run also checks the newest 20 pull requests.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - uses: Revengesuzuki/rsguard-live-test@trial
+        with:
+          mode: ${{ inputs.mode }}
+          allow: ${{ inputs.allow }}
+          alert-issue: ${{ inputs.alert-issue }}
+          state-file: rsguard-state.json
+
+  sweep:
+    if: >-
+      contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/trial')
+    # two runs at once would do the same work twice
+    concurrency: rsguard-sweep-trial
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      # Remembers what was read, so files are read again only after a new commit.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - uses: Revengesuzuki/rsguard-live-test@trial
+        id: rsguard
+        with:
+          mode: ${{ inputs.mode }}
+          allow: ${{ inputs.allow }}
+          alert-issue: ${{ inputs.alert-issue }}
+          state-file: rsguard-state.json
+      - if: ${{ !cancelled() && steps.rsguard.outputs.state-changed == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-${{ github.run_id }}-${{ github.run_attempt }}

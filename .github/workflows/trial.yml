@@ -30,12 +30,12 @@ jobs:
       WHO: ${{ matrix.who }}
       START: ${{ needs.start.outputs.at }}
     steps:
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: rsguard-state.json
-          key: rsguard-state-none
-          restore-keys: rsguard-state-
       - run: git clone -q --depth 1 -b trial "https://github.com/$GITHUB_REPOSITORY" code && node code/trial/go.mjs
+  shared:
+    permissions: *p
+    uses: ./.github/workflows/guard.yml
+    with:
+      mode: report
   end:
     needs: go
     if: ${{ !cancelled() }}
