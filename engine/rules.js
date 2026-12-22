@@ -55,6 +55,7 @@ export const RULES = [
   r('hidden-code', 60, 'content', 'files', 'github', 'Adds code far outside the visible part of a line, or inside a font or image file'),
   r('scrambled-code', 40, 'content', 'files', 'github', 'Adds code that was scrambled so nobody can read it'),
   r('weaker-workflow', 40, 'content', 'files', 'github', 'Outsider takes a protection out of a workflow'),
+  r('check-by-hand', 40, 'content', 'files', 'precaution', 'Changes a workflow or an editor task file in a way that rsGuard cannot judge'),
   r('agent-config', 40, 'content', 'files', 'research', 'Outsider changes settings, hooks or scripts of an AI assistant'),
   // no points, these two only appear in the report
   r('agent-text', 0, 'content', 'files', 'research', 'Outsider changes written instructions for AI assistants'),
